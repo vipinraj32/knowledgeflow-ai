@@ -10,7 +10,17 @@ def chunk_text(text: str, chunk_size: int = 1500) -> List[str]:
         if not text.strip(): 
             return []
             
-        paragraphs = text.split("\n\n")
+        # Split on blank lines; break any paragraph that is still too large
+        # (e.g. HTML text joined with single newlines) by line, then by length.
+        paragraphs = []
+        for para in text.split("\n\n"):
+            if len(para) < chunk_size:
+                paragraphs.append(para)
+                continue
+            for line in para.split("\n"):
+                for i in range(0, len(line), chunk_size - 1):
+                    paragraphs.append(line[i : i + chunk_size - 1])
+
         chunks = []
         current_chunk = ""
         

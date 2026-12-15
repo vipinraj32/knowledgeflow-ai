@@ -8,13 +8,16 @@ from qdrant_client import QdrantClient
 from qdrant_client.http import models
 
 from app.config import settings
-from app.services.retrieval.embedding import embed_texts, get_embedding_dim
+from app.services.retrieval.embeddings import embed_texts, get_embedding_dim
 from app.ingestion.loaders.pdf import parse_pdf
 from app.ingestion.loaders.html import parse_html
 from app.ingestion.loaders.text import parse_text
-from app.ingestion.chunking.splitter import chunk_text
+from app.ingestion.chunking.spilitter import chunk_text
 
-logfire.configure(service_name="enterprise-ingestion-service")
+logfire.configure(
+    service_name="enterprise-ingestion-service",
+    send_to_logfire="if-token-present",
+)
 
 # Local folder where parsed + chunked JSON metadata is saved (replaces GCS processed bucket)
 PROCESSED_DATA_DIR = "processed_data"
@@ -122,9 +125,28 @@ def run_universal_ingestion(base_dir: str, explicit_source_type: str = None, wip
                     qdrant_client.delete_collection(settings.QDRANT_COLLECTION)
                     logfire.info(f"Collection '{settings.QDRANT_COLLECTION}' deleted.")
 
-        # Recreate collection — dimension resolved at runtime after embedding model probe
+        # Dimension resolved at runtime after embedding model probe
+        dim = get_embedding_dim()
+
+        # Guard against a collection created with a different embedding model
+        if qdrant_client.collection_exists(settings.QDRANT_COLLECTION):
+            info = qdrant_client.get_collection(settings.QDRANT_COLLECTION)
+            vectors = info.config.params.vectors
+            existing_dim = vectors.size if hasattr(vectors, "size") else vectors[""].size
+            if existing_dim != dim:
+                if info.points_count:
+                    raise RuntimeError(
+                        f"Collection '{settings.QDRANT_COLLECTION}' is {existing_dim}-dim with "
+                        f"{info.points_count} points, but the embedding model produces {dim}-dim "
+                        f"vectors. Re-run with --wipe to rebuild it."
+                    )
+                logfire.warning(
+                    f"Collection '{settings.QDRANT_COLLECTION}' is empty but {existing_dim}-dim; "
+                    f"recreating as {dim}-dim."
+                )
+                qdrant_client.delete_collection(settings.QDRANT_COLLECTION)
+
         if not qdrant_client.collection_exists(settings.QDRANT_COLLECTION):
-            dim = get_embedding_dim()
             qdrant_client.create_collection(
                 collection_name=settings.QDRANT_COLLECTION,
                 vectors_config=models.VectorParams(
